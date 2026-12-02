@@ -69,7 +69,10 @@ back; the SW replies `206 Partial Content` so seeking works. Consequences:
   `StreamServer.java`, a loopback server that asks JS for each range over the
   `IntentLauncher` bridge (`streamRange` event → `streamReply`); both paths share
   `serveRange()` in `api.js`. Full download (`exportFileToCache`) is only the
-  fallback if that server can't start.
+  fallback if that server can't start. While the player is in front,
+  `StreamService` (foreground service, started at hand-off, stopped in
+  `MainActivity.onResume`) keeps Telecast off the background CPU budget —
+  without it the Fire stick can't decrypt fast enough and VLC buffers.
 - `refreshFileReference()` exists because Telegram file references expire mid-stream.
 
 **Native bridge.** `intent.js` wraps the custom `IntentLauncher` Capacitor

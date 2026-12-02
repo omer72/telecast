@@ -89,7 +89,9 @@ async function handleStream(request, streamId) {
   const queue = [];
   const fill = () => {
     while (queue.length < INFLIGHT && pos <= end) {
-      const want = Math.min(CHUNK_BYTES, end - pos + 1);
+      // End each chunk on a CHUNK_BYTES boundary: an unaligned 512 KB range
+      // makes fetchRange pull a 1 MB block, doubling the download.
+      const want = Math.min(CHUNK_BYTES - (pos % CHUNK_BYTES), end - pos + 1);
       const p = askMain(streamId, pos, want);
       p.catch(() => {}); // a discarded in-flight chunk must not go unhandled
       queue.push(p);

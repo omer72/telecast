@@ -147,7 +147,9 @@ final class StreamServer {
             long pos = start;
             while (pos <= end || !queue.isEmpty()) {
                 while (queue.size() < INFLIGHT && pos <= end) {
-                    int want = (int) Math.min(CHUNK, end - pos + 1);
+                    // End each chunk on a CHUNK boundary: an unaligned 512 KB range
+                    // makes fetchRange pull a 1 MB block, doubling the download.
+                    int want = (int) Math.min(CHUNK - pos % CHUNK, end - pos + 1);
                     queue.add(ask(streamId, pos, want));
                     pos += want;
                 }

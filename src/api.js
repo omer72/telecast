@@ -853,16 +853,10 @@ function docFileName(movie) {
 // loopback HTTP server (StreamServer.java) asks us for each byte range over
 // the plugin bridge. The player gets a plain seekable http:// URL and streams.
 
-let _loopback = null; // Promise<{ port, token }>
-
 export async function externalStreamUrl(movie) {
   if (!movie?._doc) throw new Error("Not a Telegram file");
   const streamId = await registerStream(movie);
-  _loopback ??= startStreamServer(serveRange, toBase64).catch((err) => {
-    _loopback = null;
-    throw err;
-  });
-  const { port, token } = await _loopback;
+  const { port, token } = await startStreamServer(serveRange, toBase64);
   return `http://127.0.0.1:${port}/${token}/${streamId}/${encodeURIComponent(docFileName(movie))}`;
 }
 

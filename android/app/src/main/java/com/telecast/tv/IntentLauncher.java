@@ -5,6 +5,7 @@ import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.util.Base64;
 
+import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
 import java.io.File;
@@ -144,6 +145,9 @@ public class IntentLauncher extends Plugin {
                     notifyListeners("streamRange", ev);
                 });
             }
+            // Called at every hand-off, while Telecast is still in front (a
+            // foreground service can't be started from the background).
+            ContextCompat.startForegroundService(getContext(), new Intent(getContext(), StreamService.class));
             JSObject result = new JSObject();
             result.put("port", streamServer.port());
             result.put("token", streamServer.token);

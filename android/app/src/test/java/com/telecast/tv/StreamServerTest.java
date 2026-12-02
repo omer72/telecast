@@ -1,6 +1,7 @@
 package com.telecast.tv;
 
 import static org.junit.Assert.assertArrayEquals;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertTrue;
 
 import java.io.ByteArrayOutputStream;
@@ -9,6 +10,8 @@ import java.io.OutputStream;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.Test;
@@ -19,11 +22,14 @@ public class StreamServerTest {
     private static final byte[] FILE = new byte[SIZE];
     static { for (int i = 0; i < SIZE; i++) FILE[i] = (byte) (i * 31); }
 
+    private final List<Long> asked = new CopyOnWriteArrayList<>();
+
     private StreamServer start() throws Exception {
         AtomicReference<StreamServer> ref = new AtomicReference<>();
         // Answer asynchronously and out of order, like the JS side does.
         ref.set(new StreamServer((id, sid, off, len) -> new Thread(() -> {
             StreamServer.Chunk c = new StreamServer.Chunk();
+            if (off != -1) asked.add(off);
             if (off == -1) { c.size = SIZE; c.mime = "video/x-matroska"; }
             else c.data = Arrays.copyOfRange(FILE, (int) off, (int) off + len);
             try { Thread.sleep((long) (Math.random() * 20)); } catch (InterruptedException ignored) { }
@@ -58,7 +64,11 @@ public class StreamServerTest {
         assertTrue(full[0], full[0].startsWith("HTTP/1.1 200"));
         assertArrayEquals(FILE, bytes(full[1]));
 
+        asked.clear();
         String[] mid = get(s, base, "bytes=1000000-");
+        // First chunk runs to the next 512 KB boundary; the rest start on one.
+        assertEquals(1000000L, (long) asked.get(0));
+        for (long off : asked.subList(1, asked.size())) assertEquals(0, off % (512 * 1024));
         assertTrue(mid[0], mid[0].contains("Content-Range: bytes 1000000-" + (SIZE - 1) + "/" + SIZE));
         assertArrayEquals(Arrays.copyOfRange(FILE, 1000000, SIZE), bytes(mid[1]));
 

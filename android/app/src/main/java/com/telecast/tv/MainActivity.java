@@ -1,5 +1,6 @@
 package com.telecast.tv;
 
+import android.content.Intent;
 import android.os.Bundle;
 
 import androidx.activity.OnBackPressedCallback;
@@ -37,5 +38,12 @@ public class MainActivity extends BridgeActivity {
                 }
             }
         });
+    }
+
+    @Override
+    public void onResume() {
+        super.onResume();
+        // Back in front: the external player is done, drop the streaming service.
+        stopService(new Intent(this, StreamService.class));
     }
 }

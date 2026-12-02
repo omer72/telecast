@@ -29,8 +29,9 @@ export async function openFile({ path, pkg, mime }) {
  * from, and answer its range requests with `serve(streamId, offset, length)`,
  * which resolves to { size, mimeType } | { buffer } | { error }. → { port, token }
  */
+let _rangeListener = null;
 export async function startStreamServer(serve, toBase64) {
-  await native.addListener("streamRange", async ({ reqId, streamId, offset, length }) => {
+  _rangeListener ??= native.addListener("streamRange", async ({ reqId, streamId, offset, length }) => {
     const r = await serve(streamId, offset, length);
     native.streamReply({
       reqId,
@@ -40,6 +41,9 @@ export async function startStreamServer(serve, toBase64) {
       data: r.buffer ? toBase64(r.buffer) : undefined,
     }).catch(() => {});
   });
+  await _rangeListener;
+  // Native side is idempotent; calling it per hand-off also (re)starts the
+  // foreground service that keeps us fast while the player is in front.
   return native.startStreamServer();
 }
 
