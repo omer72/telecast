@@ -67,8 +67,9 @@ writeFileSync(
 // translation of the page, so none of them advertises a stale version.
 for (const pagePath of pagePaths) {
   const html = pagePath === indexPath ? indexHtml : readFileSync(pagePath, "utf8");
-  const updated = html.replace(/(<p class="hero-note">)v[\d.]+/, `$1v${versionName}`);
-  if (updated === html && !html.includes(`>v${versionName} `)) {
+  // RTL pages put the version last, wrapped in <span dir="ltr">.
+  const updated = html.replace(/(<p class="hero-note">(?:[^<]*<span dir="ltr">)?)v[\d.]+/, `$1v${versionName}`);
+  if (updated === html && !html.includes(`>v${versionName}`)) {
     console.warn(`! Could not update the version label in ${pagePath} — check it by hand`);
   } else {
     writeFileSync(pagePath, updated);

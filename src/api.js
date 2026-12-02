@@ -7,6 +7,7 @@
 
 import { bestThumb, formatRuntime as _formatRuntime, tmdbQuery, youtubeId } from "./data.js";
 import { loadTmdbCache, saveTmdbLookup } from "./storage.js";
+import { startStreamServer } from "./intent.js";
 import { pickInChatSubtitle, trackFromBuffer, tryOpenSubtitles } from "./subtitles.js";
 
 const API_ID = Number(import.meta.env.VITE_TG_API_ID || 0);
@@ -771,16 +772,13 @@ async function refreshFileReference(ctx) {
   }
 }
 
-async function handleSWMessage(e) {
-  const data = e.data;
-  if (data?.type !== "tg-chunk-request") return;
-  const { requestId, streamId, offset, length } = data;
+// Answer one range request for a registered stream — shared by the service
+// worker (in-app <video>) and the native loopback server (external players).
+// offset -1 is a metadata probe. → { size, mimeType } | { buffer } | { error }
+async function serveRange(streamId, offset, length) {
   const ctx = _streams.get(streamId);
-  const reply = (payload) => e.source?.postMessage({ type: "tg-chunk-response", requestId, ...payload });
-  if (!ctx) return reply({ error: "stream not registered" });
-
-  // Metadata probe — SW asks for size + mime before issuing the first range.
-  if (offset === -1) return reply({ size: ctx.size, mimeType: ctx.mimeType });
+  if (!ctx) return { error: "stream not registered" };
+  if (offset === -1) return { size: ctx.size, mimeType: ctx.mimeType };
 
   const isRefError = (err) => {
     const msg = err?.errorMessage || err?.message || "";
@@ -799,26 +797,78 @@ async function handleSWMessage(e) {
         slice = await fetchRange(ctx, offset, length);
       } catch (err2) {
         console.error("tg chunk fetch failed after ref refresh:", err2);
-        return reply({ error: String(err2?.message || err2) });
+        return { error: String(err2?.message || err2) };
       }
     } else {
       console.error("tg chunk fetch failed:", err);
-      return reply({ error: String(err?.message || err) });
+      return { error: String(err?.message || err) };
     }
   }
+  return { buffer: slice };
+}
 
+async function handleSWMessage(e) {
+  const data = e.data;
+  if (data?.type !== "tg-chunk-request") return;
+  const { requestId, streamId, offset, length } = data;
+  const r = await serveRange(streamId, offset, length);
+  if (!r.buffer) return e.source?.postMessage({ type: "tg-chunk-response", requestId, ...r });
   // Transfer the buffer so it doesn't get copied across the message channel.
+  const slice = r.buffer;
   const ab = slice.buffer.slice(slice.byteOffset, slice.byteOffset + slice.byteLength);
   e.source.postMessage({ type: "tg-chunk-response", requestId, buffer: ab }, [ab]);
 }
 
+// Make a Telegram document fetchable by stream id. The doc id is stable
+// across re-resolves, so registering twice just refreshes the entry.
+async function registerStream(movie) {
+  const { Api } = await import("telegram");
+  const doc = movie._doc;
+  const streamId = `doc-${doc.id.toString()}`;
+  _streams.set(streamId, {
+    msg: movie._msg,
+    doc,
+    location: new Api.InputDocumentFileLocation({
+      id: doc.id,
+      accessHash: doc.accessHash,
+      fileReference: doc.fileReference,
+      thumbSize: "",
+    }),
+    size: Number(doc.size),
+    mimeType: doc.mimeType || "video/mp4",
+  });
+  return streamId;
+}
+
+function docFileName(movie) {
+  const attr = movie._doc?.attributes?.find?.((a) => a.className === "DocumentAttributeFilename");
+  // Keep the extension — players sniff it — but strip anything path-ish.
+  return (attr?.fileName || `${movie.id}.mp4`).replace(/[/\\?%*:|"<>]/g, "_");
+}
+
 // ---------------------------------------------------------------------------
-// Export to disk — for handing a Telegram-hosted file to an external player.
+// Streaming hand-off to external players (VLC, MX).
 // ---------------------------------------------------------------------------
-// /tg-stream URLs only resolve inside this WebView (the service worker
-// synthesises them), so VLC & co. can't touch them. The only way out is a real
-// file on disk that we expose through the Android FileProvider. That means
-// waiting for the whole download — there's no seekable hand-off.
+// /tg-stream URLs only resolve inside this WebView, so for VLC & co. a native
+// loopback HTTP server (StreamServer.java) asks us for each byte range over
+// the plugin bridge. The player gets a plain seekable http:// URL and streams.
+
+let _loopback = null; // Promise<{ port, token }>
+
+export async function externalStreamUrl(movie) {
+  if (!movie?._doc) throw new Error("Not a Telegram file");
+  const streamId = await registerStream(movie);
+  _loopback ??= startStreamServer(serveRange, toBase64).catch((err) => {
+    _loopback = null;
+    throw err;
+  });
+  const { port, token } = await _loopback;
+  return `http://127.0.0.1:${port}/${token}/${streamId}/${encodeURIComponent(docFileName(movie))}`;
+}
+
+// ---------------------------------------------------------------------------
+// Export to disk — fallback hand-off when the loopback stream server can't
+// start. The whole file is downloaded, then exposed through the FileProvider.
 
 const EXPORT_DIR = "telecast";
 // Bytes accumulated in memory before each write. The bridge takes base64, so
@@ -846,9 +896,7 @@ export async function exportFileToCache(movie, onProgress, shouldCancel) {
   const { Api } = await import("telegram");
   const bigInt = (await import("big-integer")).default;
 
-  const filenameAttr = doc.attributes?.find?.((a) => a.className === "DocumentAttributeFilename");
-  // Keep the extension — players sniff it — but strip anything path-ish.
-  const safeName = (filenameAttr?.fileName || `${movie.id}.mp4`).replace(/[/\\?%*:|"<>]/g, "_");
+  const safeName = docFileName(movie);
   const path = `${EXPORT_DIR}/${safeName}`;
   const total = Number(doc.size) || 0;
 
@@ -959,24 +1007,7 @@ export async function resolveMediaUrl(movie) {
     if (!navigator.serviceWorker?.controller) {
       return { kind: "unsupported", reason: "Streaming worker not active — reload the app and try again." };
     }
-    // Build an InputDocumentFileLocation gramjs can use for iterDownload.
-    const { Api } = await import("telegram");
-    const doc = movie._doc;
-    const location = new Api.InputDocumentFileLocation({
-      id: doc.id,
-      accessHash: doc.accessHash,
-      fileReference: doc.fileReference,
-      thumbSize: "",
-    });
-    // Use the doc id as the stream id — stable across re-resolves.
-    const streamId = `doc-${doc.id.toString()}`;
-    _streams.set(streamId, {
-      msg: movie._msg,
-      doc,
-      location,
-      size: Number(doc.size),
-      mimeType: doc.mimeType || "video/mp4",
-    });
+    const streamId = await registerStream(movie);
     // Best-effort subtitle search — runs in parallel; we await it because
     // the Player applies tracks at mount and a late-arriving track wouldn't
     // be picked up cleanly. ~1s extra on first play.

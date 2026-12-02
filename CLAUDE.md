@@ -64,8 +64,12 @@ don't strip them.
 range to the main thread, which does `client.iterDownload()` and posts bytes
 back; the SW replies `206 Partial Content` so seeking works. Consequences:
 - The SW must be *controlling* the page before any `/tg-stream` URL is handed out.
-- `/tg-stream` URLs are only meaningful inside this WebView — external-player
-  hand-off is blocked for them in `App.handleExtEnter`.
+- `/tg-stream` URLs are only meaningful inside this WebView. External players
+  (VLC, MX) instead get `http://127.0.0.1:<port>/<token>/<id>/<name>` from
+  `StreamServer.java`, a loopback server that asks JS for each range over the
+  `IntentLauncher` bridge (`streamRange` event → `streamReply`); both paths share
+  `serveRange()` in `api.js`. Full download (`exportFileToCache`) is only the
+  fallback if that server can't start.
 - `refreshFileReference()` exists because Telegram file references expire mid-stream.
 
 **Native bridge.** `intent.js` wraps the custom `IntentLauncher` Capacitor

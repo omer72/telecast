@@ -3,7 +3,7 @@ import { Chrome, ExternalPicker, HintBar, TVStage } from "./components.jsx";
 import { useFocusGrid } from "./focus.js";
 import { guarded } from "./authGuard.js";
 import { GroupDetail, Library, PasswordEntry, PhoneEntry, PinEntry, Player } from "./screens.jsx";
-import { checkPassword, exportFileToCache, initStreaming, isAuthenticated, logout, resendCode, sendCode, signIn } from "./api.js";
+import { checkPassword, exportFileToCache, externalStreamUrl, initStreaming, isAuthenticated, logout, resendCode, sendCode, signIn } from "./api.js";
 import { PACKAGES, exitApp, isInstalled, openExternal, openFile } from "./intent.js";
 
 // `pkg` is what we ask the package manager about — entries without one are
@@ -137,36 +137,50 @@ export default function App() {
               : null; // ext-system → no package, show chooser
 
     // A /tg-stream/ URL is served by our own service worker and means nothing
-    // outside this WebView, so a Telegram-hosted file has to become a real
-    // file on disk first. Everything else (direct streams, magnets, YouTube)
-    // is already a URL any player can open.
-    const needsExport = !playableUrl || playableUrl.startsWith("/tg-stream/");
-    if (needsExport && !playerCtx?.movie?._doc) {
+    // outside this WebView, so a Telegram-hosted file goes out through the
+    // native loopback server instead (streams, seekable). Everything else
+    // (direct streams, magnets, YouTube) is already a URL any player can open.
+    const isTgFile = !playableUrl || playableUrl.startsWith("/tg-stream/");
+    if (isTgFile && !playerCtx?.movie?._doc) {
       setExtError("Nothing playable to hand off yet.");
       return;
     }
 
     try {
-      if (needsExport) {
-        cancelExport.current = false;
-        setExportProgress({ pct: 0, label: "Preparing download…" });
-        const path = await exportFileToCache(
-          playerCtx.movie,
-          (got, total) => {
-            const pct = total ? Math.floor((got / total) * 100) : 0;
-            setExportProgress({
-              pct,
-              label: `Downloading for ${pkg ? "the player" : "hand-off"}… ${pct}% (${fmtBytes(got)} of ${fmtBytes(total)}) · BACK to cancel`,
-            });
-          },
-          () => cancelExport.current
-        );
-        setExportProgress(null);
-        await openFile({ path, pkg, mime: "video/*" });
-      } else {
+      if (!isTgFile) {
         await openExternal({ url: playableUrl, pkg });
+      } else {
+        let url = null;
+        try {
+          url = await externalStreamUrl(playerCtx.movie);
+        } catch (err) {
+          console.warn("loopback stream unavailable, falling back to download:", err);
+        }
+        if (url) {
+          await openExternal({ url, pkg, mime: "video/*" });
+        } else {
+          cancelExport.current = false;
+          setExportProgress({ pct: 0, label: "Preparing download…" });
+          const path = await exportFileToCache(
+            playerCtx.movie,
+            (got, total) => {
+              const pct = total ? Math.floor((got / total) * 100) : 0;
+              setExportProgress({
+                pct,
+                label: `Downloading for ${pkg ? "the player" : "hand-off"}… ${pct}% (${fmtBytes(got)} of ${fmtBytes(total)}) · BACK to cancel`,
+              });
+            },
+            () => cancelExport.current
+          );
+          setExportProgress(null);
+          await openFile({ path, pkg, mime: "video/*" });
+        }
       }
       setShowExternal(false);
+      // Leave the in-app player so its <video> stops pulling the same file
+      // (and playing audio) underneath the external one.
+      setScreen(selectedGroup ? "group" : "library");
+      setPlayableUrl(null);
     } catch (err) {
       setExportProgress(null);
       const msg = String(err?.message || err);

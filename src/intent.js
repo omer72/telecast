@@ -15,12 +15,32 @@ const native = registerPlugin("IntentLauncher", {
     isInstalled: async () => ({ installed: false }),
     exitApp: async () => { window.close(); },
     openFile: async () => { throw new Error("File hand-off is Android-only"); },
+    startStreamServer: async () => { throw new Error("Stream hand-off is Android-only"); },
   },
 });
 
 /** Hand a locally downloaded file to an external player via FileProvider. */
 export async function openFile({ path, pkg, mime }) {
   return native.openFile({ path, package: pkg, mime });
+}
+
+/**
+ * Start the native loopback server external players stream Telegram files
+ * from, and answer its range requests with `serve(streamId, offset, length)`,
+ * which resolves to { size, mimeType } | { buffer } | { error }. → { port, token }
+ */
+export async function startStreamServer(serve, toBase64) {
+  await native.addListener("streamRange", async ({ reqId, streamId, offset, length }) => {
+    const r = await serve(streamId, offset, length);
+    native.streamReply({
+      reqId,
+      size: r.size,
+      mime: r.mimeType,
+      error: r.error,
+      data: r.buffer ? toBase64(r.buffer) : undefined,
+    }).catch(() => {});
+  });
+  return native.startStreamServer();
 }
 
 /** Quit the app (Android only — BACK is swallowed, so this is the way out). */
